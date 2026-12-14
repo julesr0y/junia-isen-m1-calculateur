@@ -8,10 +8,18 @@ const DEFAULT_STATE = {
   activeTab: "s7",
   ouvertureChoices: {}, // e.g. { "data_ia.s7": 0, "data_ia.s8": 0 }
   grades: {},           // e.g. { "ia_base.ef": 14.5 }
-  customEvalCoeffs: {},    // e.g. { "ia_base.ef": 60 }
+  customEvalCoeffs: {},    // legacy: { "ia_base.ef": 60 }
+  customModuleEvals: {},   // e.g. { "ia_base": [{ id: "ef", label: "Épreuve Finale", pct: 70 }, { id: "tp_1", label: "TP 1", pct: 30 }] }
   customModuleWeights: {}, // e.g. { "compta": 40 } (in %)
   stageValidated: false
 };
+
+const CUSTOM_EVAL_TYPES = [
+  { type: "tp", label: "TP" },
+  { type: "cc", label: "CC" },
+  { type: "partiel", label: "Partiel" },
+  { type: "projet", label: "Projet" }
+];
 
 let state = loadState();
 let saveTimer = null;
@@ -133,30 +141,102 @@ function getModuleWeight(mod) {
     : mod.weight;
 }
 
+function getDefaultModuleEvals(mod) {
+  return Object.entries(mod.evals).map(([evalKey, defaultPct]) => ({
+    id: evalKey,
+    label: EVALUATION_LABELS[evalKey] || evalKey,
+    pct: getEvalPct(mod, evalKey, defaultPct),
+    defaultPct
+  }));
+}
+
+function getModuleEvals(mod) {
+  const custom = state.customModuleEvals?.[mod.id];
+  if (Array.isArray(custom)) {
+    return custom.map((item) => ({
+      id: item.id,
+      label: item.label,
+      pct: Number(item.pct) || 0,
+      defaultPct: mod.evals[item.id]
+    }));
+  }
+  return getDefaultModuleEvals(mod);
+}
+
+function isModuleEvalsCustomized(mod) {
+  if (Array.isArray(state.customModuleEvals?.[mod.id])) return true;
+  return Object.keys(mod.evals).some((k) => state.customEvalCoeffs?.[`${mod.id}.${k}`] !== undefined);
+}
+
+function ensureCustomModuleEvals(mod) {
+  if (!state.customModuleEvals) state.customModuleEvals = {};
+  if (!Array.isArray(state.customModuleEvals[mod.id])) {
+    state.customModuleEvals[mod.id] = getDefaultModuleEvals(mod).map(({ id, label, pct }) => ({
+      id,
+      label,
+      pct
+    }));
+  }
+  return state.customModuleEvals[mod.id];
+}
+
+function nextCustomEvalItem(existingList, type, pct) {
+  const typeDef = CUSTOM_EVAL_TYPES.find((t) => t.type === type) || CUSTOM_EVAL_TYPES[0];
+  const usedIds = new Set(existingList.map((e) => e.id));
+  const usedLabels = new Set(existingList.map((e) => e.label.toLowerCase()));
+
+  let n = 1;
+  while (
+    usedIds.has(`${typeDef.type}_${n}`) ||
+    usedIds.has(`${typeDef.type}${n}`) ||
+    usedLabels.has(`${typeDef.label.toLowerCase()} ${n}`) ||
+    usedLabels.has(`${typeDef.label.toLowerCase()}${n}`)
+  ) {
+    n++;
+  }
+  const hasAnyOfType = existingList.some(
+    (e) =>
+      e.id.startsWith(typeDef.type) ||
+      e.label.toLowerCase().startsWith(typeDef.label.toLowerCase())
+  );
+  const label = !hasAnyOfType && (typeDef.type === "partiel" || typeDef.type === "projet")
+    ? typeDef.label
+    : `${typeDef.label} ${n}`;
+  return { id: `${typeDef.type}_${n}`, label, pct };
+}
+
 function computeModuleStats(mod) {
-  if (mod.isPassFail) return { avg: null, isComplete: false, filledPct: 0, totalPct: 0 };
-  const entries = Object.entries(mod.evals);
-  if (entries.length === 0) return { avg: null, isComplete: false, filledPct: 0, totalPct: 0 };
+  if (mod.isPassFail) return { avg: null, isComplete: false, filledPct: 0, totalPct: 0, isInvalidTotal: false };
+  const evalsList = getModuleEvals(mod);
+  if (evalsList.length === 0) {
+    return { avg: null, isComplete: false, filledPct: 0, totalPct: 0, isInvalidTotal: true };
+  }
 
   let weightedSum = 0;
   let filledPct = 0;
   let totalPct = 0;
 
-  for (const [evalKey, defaultPct] of entries) {
-    const pct = getEvalPct(mod, evalKey, defaultPct);
+  for (const ev of evalsList) {
+    const pct = ev.pct;
     totalPct += pct;
-    const val = state.grades[`${mod.id}.${evalKey}`];
+    const val = state.grades[`${mod.id}.${ev.id}`];
     if (val !== undefined && val !== null && val !== "" && !Number.isNaN(Number(val))) {
       weightedSum += Number(val) * pct;
       filledPct += pct;
     }
   }
 
+  const isInvalidTotal = Math.abs(totalPct - 100) > 1e-6;
+  if (isInvalidTotal) {
+    return { avg: null, isComplete: false, filledPct, totalPct, isInvalidTotal: true };
+  }
+
   return {
     avg: filledPct > 0 ? weightedSum / filledPct : null,
-    isComplete: filledPct > 0 && filledPct === totalPct && totalPct > 0,
+    isComplete: filledPct > 0 && Math.abs(filledPct - 100) < 1e-6,
     filledPct,
-    totalPct
+    totalPct,
+    isInvalidTotal: false
   };
 }
 
@@ -179,23 +259,41 @@ function computeUEStats(ue) {
   let filledWeightedSum = 0;
   let filledWeight = 0;
   let totalWeight = 0;
+  let hasInvalidTotal = false;
 
   for (const mod of activeModules) {
     const modWeight = getModuleWeight(mod);
     totalWeight += modWeight;
-    const entries = Object.entries(mod.evals);
-    const modTotalPct = entries.reduce((acc, [k, p]) => acc + getEvalPct(mod, k, p), 0);
-    if (modTotalPct === 0 || modWeight === 0) continue;
+    const evalsList = getModuleEvals(mod);
+    const modTotalPct = evalsList.reduce((acc, ev) => acc + ev.pct, 0);
+    if (Math.abs(modTotalPct - 100) > 1e-6) {
+      hasInvalidTotal = true;
+      continue;
+    }
+    if (modWeight === 0) continue;
 
-    for (const [evalKey, defaultPct] of entries) {
-      const pct = getEvalPct(mod, evalKey, defaultPct);
-      const evalWeightInUE = modWeight * (pct / modTotalPct);
-      const val = state.grades[`${mod.id}.${evalKey}`];
+    for (const ev of evalsList) {
+      const evalWeightInUE = modWeight * (ev.pct / 100);
+      const val = state.grades[`${mod.id}.${ev.id}`];
       if (val !== undefined && val !== null && val !== "" && !Number.isNaN(Number(val))) {
         filledWeightedSum += Number(val) * evalWeightInUE;
         filledWeight += evalWeightInUE;
       }
     }
+  }
+
+  if (hasInvalidTotal) {
+    return {
+      avg: null,
+      isComplete: false,
+      isPassFail: false,
+      validated: false,
+      ectsEarned: 0,
+      status: "invalid",
+      minRequired: null,
+      filledWeight: 0,
+      totalWeight
+    };
   }
 
   if (filledWeight === 0) {
@@ -455,7 +553,7 @@ function renderSemester(semester) {
 
     const stats = computeUEStats(ue);
     if (stats.status === "pass") ueCard.classList.add("ue-pass");
-    if (stats.status === "fail") ueCard.classList.add("ue-fail");
+    if (stats.status === "fail" || stats.status === "invalid") ueCard.classList.add("ue-fail");
 
     // Header
     const header = document.createElement("div");
@@ -598,94 +696,261 @@ function renderSemester(semester) {
         modInfo.appendChild(modNameDiv);
         modInfo.appendChild(modSubDiv);
 
+        const evalsCol = document.createElement("div");
+        evalsCol.className = "evals-col";
+
         const evalsGrid = document.createElement("div");
         evalsGrid.className = "evals-grid";
 
-        Object.entries(mod.evals).forEach(([evalKey, defaultPct]) => {
-          const item = document.createElement("div");
-          item.className = "eval-item";
-          const inputId = `inp_${ue.id}_${mod.id}_${evalKey}`;
-          const storedVal = state.grades[`${mod.id}.${evalKey}`] ?? "";
+        const evalWarnEl = document.createElement("div");
+        evalWarnEl.className = "eval-total-warn";
 
-          const lbl = document.createElement("label");
-          lbl.setAttribute("for", inputId);
+        const evalActions = document.createElement("div");
+        evalActions.className = "eval-actions";
 
-          const renderEvalLabel = () => {
-            lbl.innerHTML = "";
+        let addFormOpen = false;
+
+        const updateModuleValidationUI = () => {
+          const mStats = computeModuleStats(mod);
+          modAvgEl.textContent = formatModuleAvgText(mStats);
+          modAvgEl.classList.toggle("module-avg-invalid", mStats.isInvalidTotal);
+          modRow.classList.toggle("module-invalid-total", mStats.isInvalidTotal);
+
+          if (mStats.isInvalidTotal) {
+            evalWarnEl.hidden = false;
+            const rounded = Math.round(mStats.totalPct * 100) / 100;
+            const diff = Math.round(Math.abs(100 - mStats.totalPct) * 100) / 100;
+            evalWarnEl.textContent =
+              mStats.totalPct < 100
+                ? `⚠ Total des coefficients : ${rounded}% (il manque ${diff}% pour atteindre 100%)`
+                : `⚠ Total des coefficients : ${rounded}% (dépasse 100% de ${diff}%)`;
+          } else {
+            evalWarnEl.hidden = true;
+            evalWarnEl.textContent = "";
+          }
+        };
+
+        const renderModuleEvals = () => {
+          evalsGrid.innerHTML = "";
+          evalActions.innerHTML = "";
+
+          const evalsList = getModuleEvals(mod);
+
+          evalsList.forEach((ev, idx) => {
+            const item = document.createElement("div");
+            item.className = "eval-item";
+            const inputId = `inp_${ue.id}_${mod.id}_${ev.id}`;
+            const storedVal = state.grades[`${mod.id}.${ev.id}`] ?? "";
+
+            const lbl = document.createElement("label");
+            lbl.setAttribute("for", inputId);
+
             const nameSpan = document.createElement("span");
-            nameSpan.textContent = `${EVALUATION_LABELS[evalKey] || evalKey} `;
+            nameSpan.textContent = `${ev.label} `;
             lbl.appendChild(nameSpan);
 
-            const curPct = getEvalPct(mod, evalKey, defaultPct);
+            const origPct = ev.defaultPct !== undefined ? ev.defaultPct : ev.pct;
             lbl.appendChild(
               createEditableCoef({
-                currentVal: curPct,
-                originalVal: defaultPct,
+                currentVal: ev.pct,
+                originalVal: origPct,
                 onChange: (newVal) => {
-                  if (!state.customEvalCoeffs) state.customEvalCoeffs = {};
-                  const key = `${mod.id}.${evalKey}`;
-                  if (newVal === defaultPct) delete state.customEvalCoeffs[key];
-                  else state.customEvalCoeffs[key] = newVal;
+                  const list = ensureCustomModuleEvals(mod);
+                  if (list[idx]) list[idx].pct = newVal;
                   saveState();
-                  renderEvalLabel();
-                  modAvgEl.textContent = formatModuleAvgText(computeModuleStats(mod));
+                  renderModuleEvals();
                   refreshUECardHeader(ueCard, ue);
                   updateSummaryDashboard();
                 },
                 onReset: () => {
-                  const key = `${mod.id}.${evalKey}`;
-                  if (state.customEvalCoeffs) delete state.customEvalCoeffs[key];
+                  const list = ensureCustomModuleEvals(mod);
+                  if (list[idx] && ev.defaultPct !== undefined) list[idx].pct = ev.defaultPct;
                   saveState();
-                  renderEvalLabel();
-                  modAvgEl.textContent = formatModuleAvgText(computeModuleStats(mod));
+                  renderModuleEvals();
                   refreshUECardHeader(ueCard, ue);
                   updateSummaryDashboard();
                 }
               })
             );
-          };
-          renderEvalLabel();
 
-          const wrap = document.createElement("div");
-          wrap.className = "eval-input-wrap";
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "eval-delete-btn";
+            delBtn.title = `Supprimer l'épreuve « ${ev.label} »`;
+            delBtn.setAttribute("aria-label", `Supprimer ${ev.label}`);
+            delBtn.textContent = "×";
+            delBtn.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const list = ensureCustomModuleEvals(mod);
+              list.splice(idx, 1);
+              delete state.grades[`${mod.id}.${ev.id}`];
+              if (state.customEvalCoeffs) delete state.customEvalCoeffs[`${mod.id}.${ev.id}`];
+              saveState();
+              renderModuleEvals();
+              refreshUECardHeader(ueCard, ue);
+              updateSummaryDashboard();
+            });
+            lbl.appendChild(delBtn);
 
-          const inp = document.createElement("input");
-          inp.id = inputId;
-          inp.type = "number";
-          inp.min = "0";
-          inp.max = "20";
-          inp.step = "0.25";
-          inp.placeholder = "0–20";
-          inp.value = storedVal;
+            const wrap = document.createElement("div");
+            wrap.className = "eval-input-wrap";
 
-          inp.addEventListener("input", (e) => {
-            const raw = e.target.value;
-            if (raw === "") {
-              delete state.grades[`${mod.id}.${evalKey}`];
-            } else {
-              let num = Number(raw);
-              if (num < 0) num = 0;
-              if (num > 20) num = 20;
-              state.grades[`${mod.id}.${evalKey}`] = num;
-            }
-            saveState();
-            modAvgEl.textContent = formatModuleAvgText(computeModuleStats(mod));
-            refreshUECardHeader(ueCard, ue);
-            updateSummaryDashboard();
+            const inp = document.createElement("input");
+            inp.id = inputId;
+            inp.type = "number";
+            inp.min = "0";
+            inp.max = "20";
+            inp.step = "0.25";
+            inp.placeholder = "0–20";
+            inp.value = storedVal;
+
+            inp.addEventListener("input", (e) => {
+              const raw = e.target.value;
+              if (raw === "") {
+                delete state.grades[`${mod.id}.${ev.id}`];
+              } else {
+                let num = Number(raw);
+                if (num < 0) num = 0;
+                if (num > 20) num = 20;
+                state.grades[`${mod.id}.${ev.id}`] = num;
+              }
+              saveState();
+              updateModuleValidationUI();
+              refreshUECardHeader(ueCard, ue);
+              updateSummaryDashboard();
+            });
+
+            const suffix = document.createElement("span");
+            suffix.textContent = "/20";
+
+            wrap.appendChild(inp);
+            wrap.appendChild(suffix);
+            item.appendChild(lbl);
+            item.appendChild(wrap);
+            evalsGrid.appendChild(item);
           });
 
-          const suffix = document.createElement("span");
-          suffix.textContent = "/20";
+          if (!addFormOpen) {
+            const addBtn = document.createElement("button");
+            addBtn.type = "button";
+            addBtn.className = "eval-add-btn";
+            addBtn.textContent = "+ Ajouter une épreuve";
+            addBtn.addEventListener("click", () => {
+              addFormOpen = true;
+              renderModuleEvals();
+            });
+            evalActions.appendChild(addBtn);
+          } else {
+            const currentSum = evalsList.reduce((acc, ev) => acc + ev.pct, 0);
+            const suggestedPct = currentSum < 100 ? Math.round((100 - currentSum) * 100) / 100 : 20;
 
-          wrap.appendChild(inp);
-          wrap.appendChild(suffix);
-          item.appendChild(lbl);
-          item.appendChild(wrap);
-          evalsGrid.appendChild(item);
-        });
+            const form = document.createElement("div");
+            form.className = "eval-add-form";
+
+            const sel = document.createElement("select");
+            sel.className = "eval-add-select";
+            CUSTOM_EVAL_TYPES.forEach((t) => {
+              const opt = document.createElement("option");
+              opt.value = t.type;
+              opt.textContent = t.label;
+              sel.appendChild(opt);
+            });
+
+            const pctInp = document.createElement("input");
+            pctInp.type = "number";
+            pctInp.className = "eval-add-pct";
+            pctInp.min = "1";
+            pctInp.max = "100";
+            pctInp.step = "1";
+            pctInp.value = suggestedPct;
+            pctInp.title = "Pourcentage dans le module";
+
+            const pctUnit = document.createElement("span");
+            pctUnit.className = "eval-add-unit";
+            pctUnit.textContent = "%";
+
+            const confirmBtn = document.createElement("button");
+            confirmBtn.type = "button";
+            confirmBtn.className = "eval-add-confirm";
+            confirmBtn.textContent = "Ajouter";
+
+            const cancelBtn = document.createElement("button");
+            cancelBtn.type = "button";
+            cancelBtn.className = "eval-add-cancel";
+            cancelBtn.textContent = "Annuler";
+
+            const doAdd = () => {
+              const pctVal = Number(pctInp.value);
+              if (Number.isNaN(pctVal) || pctVal <= 0 || pctVal > 100) {
+                pctInp.focus();
+                return;
+              }
+              const list = ensureCustomModuleEvals(mod);
+              list.push(nextCustomEvalItem(list, sel.value, pctVal));
+              addFormOpen = false;
+              saveState();
+              renderModuleEvals();
+              refreshUECardHeader(ueCard, ue);
+              updateSummaryDashboard();
+            };
+
+            confirmBtn.addEventListener("click", doAdd);
+            pctInp.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter") {
+                ev.preventDefault();
+                doAdd();
+              } else if (ev.key === "Escape") {
+                addFormOpen = false;
+                renderModuleEvals();
+              }
+            });
+            cancelBtn.addEventListener("click", () => {
+              addFormOpen = false;
+              renderModuleEvals();
+            });
+
+            form.appendChild(sel);
+            form.appendChild(pctInp);
+            form.appendChild(pctUnit);
+            form.appendChild(confirmBtn);
+            form.appendChild(cancelBtn);
+            evalActions.appendChild(form);
+          }
+
+          if (isModuleEvalsCustomized(mod)) {
+            const resetEvalsBtn = document.createElement("button");
+            resetEvalsBtn.type = "button";
+            resetEvalsBtn.className = "eval-reset-all-btn";
+            resetEvalsBtn.title = "Rétablir les épreuves par défaut de ce module";
+            resetEvalsBtn.textContent = "↺ Épreuves par défaut";
+            resetEvalsBtn.addEventListener("click", () => {
+              if (state.customModuleEvals) delete state.customModuleEvals[mod.id];
+              if (state.customEvalCoeffs) {
+                Object.keys(state.customEvalCoeffs).forEach((k) => {
+                  if (k.startsWith(`${mod.id}.`)) delete state.customEvalCoeffs[k];
+                });
+              }
+              addFormOpen = false;
+              saveState();
+              renderModuleEvals();
+              refreshUECardHeader(ueCard, ue);
+              updateSummaryDashboard();
+            });
+            evalActions.appendChild(resetEvalsBtn);
+          }
+
+          updateModuleValidationUI();
+        };
+
+        renderModuleEvals();
+
+        evalsCol.appendChild(evalsGrid);
+        evalsCol.appendChild(evalWarnEl);
+        evalsCol.appendChild(evalActions);
 
         modRow.appendChild(modInfo);
-        modRow.appendChild(evalsGrid);
+        modRow.appendChild(evalsCol);
         modRow.appendChild(modAvgEl);
         modList.appendChild(modRow);
       });
@@ -698,6 +963,7 @@ function renderSemester(semester) {
 }
 
 function formatModuleAvgText(modStats) {
+  if (modStats.isInvalidTotal) return "Total ≠ 100%";
   if (modStats.avg === null) return "— / 20";
   if (modStats.isComplete) return formatNote(modStats.avg);
   return `${formatNote(modStats.avg)} (${modStats.filledPct}%)`;
@@ -705,6 +971,15 @@ function formatModuleAvgText(modStats) {
 
 function updateMinBanner(bannerEl, stats) {
   bannerEl.className = "ue-min-banner";
+  if (stats.status === "invalid") {
+    bannerEl.hidden = false;
+    bannerEl.classList.add("min-impossible");
+    bannerEl.innerHTML = `
+      <span>⚠ Pondération invalide</span>
+      <span>La somme des coefficients d'épreuves de chaque module doit être exactement égale à <strong>100%</strong>.</span>
+    `;
+    return;
+  }
   if (stats.isPassFail || stats.isComplete || stats.avg === null) {
     bannerEl.hidden = true;
     return;
@@ -742,7 +1017,9 @@ function renderUEResultHTML(stats) {
   }
 
   let badgeHTML = `<span class="badge badge-pending">Aucune note</span>`;
-  if (stats.status === "pass") {
+  if (stats.status === "invalid") {
+    badgeHTML = `<span class="badge badge-warn">Coeff. ≠ 100% ⚠</span>`;
+  } else if (stats.status === "pass") {
     badgeHTML = `<span class="badge badge-ok">Validée ✓</span>`;
   } else if (stats.status === "fail") {
     badgeHTML = stats.isComplete
@@ -759,7 +1036,7 @@ function refreshUECardHeader(ueCard, ue) {
   const stats = computeUEStats(ue);
   ueCard.classList.remove("ue-pass", "ue-fail");
   if (stats.status === "pass") ueCard.classList.add("ue-pass");
-  if (stats.status === "fail") ueCard.classList.add("ue-fail");
+  if (stats.status === "fail" || stats.status === "invalid") ueCard.classList.add("ue-fail");
 
   const resultBlock = ueCard.querySelector(".ue-result");
   if (resultBlock) {
@@ -825,7 +1102,9 @@ function renderRecap() {
             .map((ue) => {
               const st = computeUEStats(ue);
               let badge = `<span class="badge badge-pending">Aucune note</span>`;
-              if (st.status === "pass") {
+              if (st.status === "invalid") {
+                badge = `<span class="badge badge-warn">Coeff. ≠ 100%</span>`;
+              } else if (st.status === "pass") {
                 badge = `<span class="badge badge-ok">Validée</span>`;
               } else if (st.status === "fail") {
                 badge = `<span class="badge badge-warn">Rattrapage</span>`;
@@ -908,6 +1187,9 @@ document.getElementById("input-import").addEventListener("change", (e) => {
       const parsed = JSON.parse(String(reader.result));
       state = { ...structuredClone(DEFAULT_STATE), ...parsed };
       if (!DOMAINS[state.domainId]) state.domainId = DEFAULT_STATE.domainId;
+      if (!state.customModuleEvals || typeof state.customModuleEvals !== "object") {
+        state.customModuleEvals = {};
+      }
       saveState();
       initSelectors();
       renderActiveTab();
