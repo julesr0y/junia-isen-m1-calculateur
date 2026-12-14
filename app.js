@@ -10,6 +10,8 @@ const DEFAULT_STATE = {
   activeTab: "s7",
   expertChoices: {}, // e.g. { "big_data.s8": 0 }
   grades: {},        // e.g. { "analyse_r.ef": 14.5 }
+  customEvalCoeffs: {},    // e.g. { "analyse_r.ef": 60 }
+  customModuleWeights: {}, // e.g. { "compta": 40 } (in %)
   stageValidated: false
 };
 
@@ -153,6 +155,20 @@ function getSemesterUEs(semester) {
   return ues;
 }
 
+function getEvalPct(mod, evalKey, defaultPct) {
+  const custom = state.customEvalCoeffs?.[`${mod.id}.${evalKey}`];
+  return custom !== undefined && custom !== null && !Number.isNaN(Number(custom))
+    ? Number(custom)
+    : defaultPct;
+}
+
+function getModuleWeight(mod) {
+  const customPct = state.customModuleWeights?.[mod.id];
+  return customPct !== undefined && customPct !== null && !Number.isNaN(Number(customPct))
+    ? Number(customPct) / 100
+    : mod.weight;
+}
+
 function computeModuleStats(mod) {
   if (mod.isPassFail) return { avg: null, isComplete: false, filledPct: 0, totalPct: 0 };
   const entries = Object.entries(mod.evals);
@@ -162,7 +178,8 @@ function computeModuleStats(mod) {
   let filledPct = 0;
   let totalPct = 0;
 
-  for (const [evalKey, pct] of entries) {
+  for (const [evalKey, defaultPct] of entries) {
+    const pct = getEvalPct(mod, evalKey, defaultPct);
     totalPct += pct;
     const val = state.grades[`${mod.id}.${evalKey}`];
     if (val !== undefined && val !== null && val !== "" && !Number.isNaN(Number(val))) {
@@ -173,7 +190,7 @@ function computeModuleStats(mod) {
 
   return {
     avg: filledPct > 0 ? weightedSum / filledPct : null,
-    isComplete: filledPct > 0 && filledPct === totalPct,
+    isComplete: filledPct > 0 && filledPct === totalPct && totalPct > 0,
     filledPct,
     totalPct
   };
@@ -200,13 +217,15 @@ function computeUEStats(ue) {
   let totalWeight = 0;
 
   for (const mod of activeModules) {
-    totalWeight += mod.weight;
+    const modWeight = getModuleWeight(mod);
+    totalWeight += modWeight;
     const entries = Object.entries(mod.evals);
-    const modTotalPct = entries.reduce((acc, [, pct]) => acc + pct, 0);
-    if (modTotalPct === 0) continue;
+    const modTotalPct = entries.reduce((acc, [k, p]) => acc + getEvalPct(mod, k, p), 0);
+    if (modTotalPct === 0 || modWeight === 0) continue;
 
-    for (const [evalKey, pct] of entries) {
-      const evalWeightInUE = mod.weight * (pct / modTotalPct);
+    for (const [evalKey, defaultPct] of entries) {
+      const pct = getEvalPct(mod, evalKey, defaultPct);
+      const evalWeightInUE = modWeight * (pct / modTotalPct);
       const val = state.grades[`${mod.id}.${evalKey}`];
       if (val !== undefined && val !== null && val !== "" && !Number.isNaN(Number(val))) {
         filledWeightedSum += Number(val) * evalWeightInUE;
@@ -388,6 +407,79 @@ function renderActiveTab() {
   updateSummaryDashboard();
 }
 
+function createEditableCoef({ currentVal, originalVal, onChange, onReset }) {
+  const wrap = document.createElement("span");
+  wrap.className = "coef-wrap";
+  const isModified = Math.abs(currentVal - originalVal) > 1e-6;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = `coef-btn${isModified ? " coef-modified" : ""}`;
+  btn.title = isModified
+    ? `Coefficient modifié (original : ${originalVal}%). Cliquer pour modifier`
+    : "Cliquer pour modifier ce coefficient";
+  btn.textContent = `${currentVal}% ✎`;
+
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.className = "coef-input";
+    inp.min = "0";
+    inp.max = "200";
+    inp.step = "1";
+    inp.value = currentVal;
+
+    let done = false;
+    const commit = () => {
+      if (done) return;
+      done = true;
+      const num = Number(inp.value);
+      if (!Number.isNaN(num) && num >= 0) {
+        onChange(num);
+      } else {
+        onChange(currentVal);
+      }
+    };
+
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        commit();
+      } else if (ev.key === "Escape") {
+        done = true;
+        onChange(currentVal);
+      }
+    });
+    inp.addEventListener("blur", commit);
+
+    wrap.innerHTML = "";
+    wrap.appendChild(inp);
+    inp.focus();
+    inp.select();
+  });
+
+  wrap.appendChild(btn);
+
+  if (isModified) {
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "coef-reset-btn";
+    resetBtn.title = `Rétablir le coefficient original (${originalVal}%)`;
+    resetBtn.textContent = "↺";
+    resetBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onReset();
+    });
+    wrap.appendChild(resetBtn);
+  }
+
+  return wrap;
+}
+
 function renderSemester(semester) {
   const ues = getSemesterUEs(semester);
   tabContent.innerHTML = "";
@@ -485,23 +577,66 @@ function renderSemester(semester) {
 
         const modInfo = document.createElement("div");
         modInfo.className = "module-info";
-        const weightLabel = mod.isOptional
-          ? "Bonus/Option · Poids 0,15"
-          : `Poids dans l'UE : ${(mod.weight * 100).toFixed(0)}%${mod.hours ? ` · ${mod.hours}h` : ""}`;
-        modInfo.innerHTML = `
-          <div class="module-name">${mod.name}</div>
-          <div class="module-sub">${weightLabel}</div>
-        `;
+        const modNameDiv = document.createElement("div");
+        modNameDiv.className = "module-name";
+        modNameDiv.textContent = mod.name;
+
+        const modSubDiv = document.createElement("div");
+        modSubDiv.className = "module-sub";
+
+        const modAvgEl = document.createElement("div");
+        modAvgEl.className = "module-avg";
+        modAvgEl.textContent = formatModuleAvgText(computeModuleStats(mod));
+
+        const renderModSub = () => {
+          modSubDiv.innerHTML = "";
+          if (ue.modules.length > 1 || mod.isOptional) {
+            const prefix = document.createElement("span");
+            prefix.textContent = mod.isOptional ? "Bonus/Option · Poids " : "Poids dans l'UE : ";
+            modSubDiv.appendChild(prefix);
+
+            const origPct = Math.round(mod.weight * 100);
+            const curPct = Math.round(getModuleWeight(mod) * 100);
+            modSubDiv.appendChild(
+              createEditableCoef({
+                currentVal: curPct,
+                originalVal: origPct,
+                onChange: (newVal) => {
+                  if (!state.customModuleWeights) state.customModuleWeights = {};
+                  if (newVal === origPct) delete state.customModuleWeights[mod.id];
+                  else state.customModuleWeights[mod.id] = newVal;
+                  saveState();
+                  renderModSub();
+                  refreshUECardHeader(ueCard, ue);
+                  updateSummaryDashboard();
+                },
+                onReset: () => {
+                  if (state.customModuleWeights) delete state.customModuleWeights[mod.id];
+                  saveState();
+                  renderModSub();
+                  refreshUECardHeader(ueCard, ue);
+                  updateSummaryDashboard();
+                }
+              })
+            );
+            if (mod.hours) {
+              const hSpan = document.createElement("span");
+              hSpan.textContent = ` · ${mod.hours}h`;
+              modSubDiv.appendChild(hSpan);
+            }
+          } else {
+            modSubDiv.textContent = `Poids dans l'UE : 100%${mod.hours ? ` · ${mod.hours}h` : ""}`;
+          }
+        };
+        renderModSub();
+
+        modInfo.appendChild(modNameDiv);
+        modInfo.appendChild(modSubDiv);
 
         const evalsGrid = document.createElement("div");
         evalsGrid.className = "evals-grid";
 
-        const modAvgEl = document.createElement("div");
-        modAvgEl.className = "module-avg";
-        const initialModStats = computeModuleStats(mod);
-        modAvgEl.textContent = formatModuleAvgText(initialModStats);
-
-        Object.entries(mod.evals).forEach(([evalKey, pct]) => {
+        Object.entries(mod.evals).forEach(([evalKey, defaultPct]) => {
           const item = document.createElement("div");
           item.className = "eval-item";
           const inputId = `inp_${ue.id}_${mod.id}_${evalKey}`;
@@ -509,7 +644,42 @@ function renderSemester(semester) {
 
           const lbl = document.createElement("label");
           lbl.setAttribute("for", inputId);
-          lbl.textContent = `${EVALUATION_LABELS[evalKey] || evalKey} (${pct}%)`;
+
+          const renderEvalLabel = () => {
+            lbl.innerHTML = "";
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = `${EVALUATION_LABELS[evalKey] || evalKey} `;
+            lbl.appendChild(nameSpan);
+
+            const curPct = getEvalPct(mod, evalKey, defaultPct);
+            lbl.appendChild(
+              createEditableCoef({
+                currentVal: curPct,
+                originalVal: defaultPct,
+                onChange: (newVal) => {
+                  if (!state.customEvalCoeffs) state.customEvalCoeffs = {};
+                  const key = `${mod.id}.${evalKey}`;
+                  if (newVal === defaultPct) delete state.customEvalCoeffs[key];
+                  else state.customEvalCoeffs[key] = newVal;
+                  saveState();
+                  renderEvalLabel();
+                  modAvgEl.textContent = formatModuleAvgText(computeModuleStats(mod));
+                  refreshUECardHeader(ueCard, ue);
+                  updateSummaryDashboard();
+                },
+                onReset: () => {
+                  const key = `${mod.id}.${evalKey}`;
+                  if (state.customEvalCoeffs) delete state.customEvalCoeffs[key];
+                  saveState();
+                  renderEvalLabel();
+                  modAvgEl.textContent = formatModuleAvgText(computeModuleStats(mod));
+                  refreshUECardHeader(ueCard, ue);
+                  updateSummaryDashboard();
+                }
+              })
+            );
+          };
+          renderEvalLabel();
 
           const wrap = document.createElement("div");
           wrap.className = "eval-input-wrap";
