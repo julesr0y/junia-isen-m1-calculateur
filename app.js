@@ -1,16 +1,14 @@
 // Utilise les constantes globales définies dans data.js (compatible file:// et hébergement statique)
 
-const STORAGE_KEY = "junia_isen_m1_2025_2026_v1";
+const STORAGE_KEY = "junia_isen_m1_2026_2027_v1";
 
 const DEFAULT_STATE = {
-  domainId: "big_data",
-  secondaryDomainId: "big_data",
-  profile: "expert",
+  domainId: "data_ia",
   includeOption: false,
   activeTab: "s7",
-  expertChoices: {}, // e.g. { "big_data.s8": 0 }
-  grades: {},        // e.g. { "analyse_r.ef": 14.5 }
-  customEvalCoeffs: {},    // e.g. { "analyse_r.ef": 60 }
+  ouvertureChoices: {}, // e.g. { "data_ia.s7": 0, "data_ia.s8": 0 }
+  grades: {},           // e.g. { "ia_base.ef": 14.5 }
+  customEvalCoeffs: {},    // e.g. { "ia_base.ef": 60 }
   customModuleWeights: {}, // e.g. { "compta": 40 } (in %)
   stageValidated: false
 };
@@ -23,7 +21,9 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw);
-    return { ...structuredClone(DEFAULT_STATE), ...parsed };
+    const merged = { ...structuredClone(DEFAULT_STATE), ...parsed };
+    if (!DOMAINS[merged.domainId]) merged.domainId = DEFAULT_STATE.domainId;
+    return merged;
   } catch {
     return structuredClone(DEFAULT_STATE);
   }
@@ -52,11 +52,6 @@ function saveState() {
 
 // DOM Elements
 const selectDomain = document.getElementById("select-domain");
-const secondaryGroup = document.getElementById("secondary-domain-group");
-const selectSecondary = document.getElementById("select-secondary-domain");
-const profileGroup = document.getElementById("profile-group");
-const profileFixedGroup = document.getElementById("profile-fixed-group");
-const selectProfile = document.getElementById("select-profile");
 const checkOption = document.getElementById("check-option");
 const tabContent = document.getElementById("tab-content");
 
@@ -71,85 +66,54 @@ const yearEctsEl = document.getElementById("year-ects");
 const yearStatusEl = document.getElementById("year-status");
 
 function getDisplayUEName(ue) {
-  if (ue.modules.length === 1 && ue.name.startsWith("Module de ")) {
+  if (ue.modules.length === 1 && (ue.name.startsWith("Module de ") || ue.name.startsWith("Ouverture "))) {
     return ue.modules[0].name;
   }
   return ue.name;
 }
 
 function getDisplayUETypeTag(ue) {
-  if (ue.modules.length === 1 && ue.name.startsWith("Module de ")) {
-    if (ue.name.includes("Expert")) return "Profil Expert · ";
-    if (ue.name.includes("Manager")) return "Profil Manager · ";
-    if (ue.name.includes("Ingénieur d'affaires")) return "Ing. d'affaires · ";
-    return "Base domaine · ";
+  if (ue.modules.length === 1) {
+    if (ue.name.startsWith("Ouverture ")) return "Ouverture · ";
+    if (ue.name.startsWith("Module de ")) return "Base domaine · ";
   }
   return "";
 }
 
 function initSelectors() {
   selectDomain.innerHTML = "";
-  selectSecondary.innerHTML = "";
 
   Object.values(DOMAINS).forEach((dom) => {
     const opt = document.createElement("option");
     opt.value = dom.id;
     opt.textContent = dom.name;
     selectDomain.appendChild(opt);
-
-    if (dom.isSecondaryEligible) {
-      const optSec = document.createElement("option");
-      optSec.value = dom.id;
-      optSec.textContent = dom.name;
-      selectSecondary.appendChild(optSec);
-    }
   });
 
+  if (!DOMAINS[state.domainId]) state.domainId = DEFAULT_STATE.domainId;
   selectDomain.value = state.domainId;
-  selectSecondary.value = state.secondaryDomainId;
-  selectProfile.value = state.profile;
   checkOption.checked = state.includeOption;
-
-  syncConfigVisibility();
-}
-
-function syncConfigVisibility() {
-  const dom = DOMAINS[state.domainId];
-  secondaryGroup.hidden = !dom.requiresSecondaryDomain;
-  profileGroup.hidden = !dom.hasProfileChoice;
-  profileFixedGroup.hidden = dom.hasProfileChoice;
 }
 
 function getSemesterUEs(semester) {
   const dom = DOMAINS[state.domainId];
   const common = semester === "s7" ? COMMON_S7 : COMMON_S8;
-  const ues = [];
+  const allOuverture = semester === "s7" ? OUVERTURE_S7 : OUVERTURE_S8;
+  const eligibleOuverture = allOuverture.filter(
+    (ue) => !ue.excludedDomains || !ue.excludedDomains.includes(dom.id)
+  );
 
-  if (dom.requiresSecondaryDomain) {
-    const secDom = DOMAINS[state.secondaryDomainId];
-    ues.push(...secDom[semester].base);
-    ues.push(dom[semester].profileFixed);
-  } else {
-    const semData = dom[semester];
-    ues.push(...semData.base);
+  const ues = [...dom[semester].base];
 
-    if (dom.hasProfileChoice) {
-      if (state.profile === "manager") {
-        ues.push(semData.manager);
-      } else if (semData.expertChoices) {
-        const key = `${dom.id}.${semester}`;
-        const idx = state.expertChoices[key] ?? 0;
-        ues.push({
-          ...semData.expertChoices[idx],
-          _choiceList: semData.expertChoices,
-          _choiceKey: key,
-          _choiceIndex: idx
-        });
-      } else if (semData.expert) {
-        ues.push(semData.expert);
-      }
-    }
-  }
+  const choiceKey = `${dom.id}.${semester}`;
+  const rawIdx = state.ouvertureChoices?.[choiceKey] ?? 0;
+  const idx = rawIdx >= 0 && rawIdx < eligibleOuverture.length ? rawIdx : 0;
+  ues.push({
+    ...eligibleOuverture[idx],
+    _choiceList: eligibleOuverture,
+    _choiceKey: choiceKey,
+    _choiceIndex: idx
+  });
 
   ues.push(...common);
   return ues;
@@ -521,12 +485,12 @@ function renderSemester(semester) {
     updateMinBanner(minBanner, stats);
     ueCard.appendChild(minBanner);
 
-    // Optional choice selector for Expert "Au choix"
+    // Choice selector for UE 5 Ouverture
     if (ue._choiceList) {
       const choiceBar = document.createElement("div");
       choiceBar.className = "ue-choice-bar";
       const label = document.createElement("strong");
-      label.textContent = "Module au choix (Profil Expert) :";
+      label.textContent = "Module d'ouverture au choix :";
       const sel = document.createElement("select");
       ue._choiceList.forEach((choiceUe, idx) => {
         const opt = document.createElement("option");
@@ -536,7 +500,8 @@ function renderSemester(semester) {
         sel.appendChild(opt);
       });
       sel.addEventListener("change", (e) => {
-        state.expertChoices[ue._choiceKey] = Number(e.target.value);
+        if (!state.ouvertureChoices) state.ouvertureChoices = {};
+        state.ouvertureChoices[ue._choiceKey] = Number(e.target.value);
         saveState();
         renderActiveTab();
       });
@@ -892,19 +857,6 @@ function renderRecap() {
 selectDomain.addEventListener("change", (e) => {
   state.domainId = e.target.value;
   saveState();
-  syncConfigVisibility();
-  renderActiveTab();
-});
-
-selectSecondary.addEventListener("change", (e) => {
-  state.secondaryDomainId = e.target.value;
-  saveState();
-  renderActiveTab();
-});
-
-selectProfile.addEventListener("change", (e) => {
-  state.profile = e.target.value;
-  saveState();
   renderActiveTab();
 });
 
@@ -955,6 +907,7 @@ document.getElementById("input-import").addEventListener("change", (e) => {
     try {
       const parsed = JSON.parse(String(reader.result));
       state = { ...structuredClone(DEFAULT_STATE), ...parsed };
+      if (!DOMAINS[state.domainId]) state.domainId = DEFAULT_STATE.domainId;
       saveState();
       initSelectors();
       renderActiveTab();
