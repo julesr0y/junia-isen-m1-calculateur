@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Calculateur de Moyennes M1 — JUNIA ISEN (2025-2026)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="container header-content">
+      <div class="brand">
+        <div class="brand-badge">JUNIA · ISEN</div>
+        <div>
+          <h1>Calculateur de Moyennes &amp; Validation M1</h1>
+          <p class="subtitle">2<sup>e</sup> année du Cycle Ingénieur — Guide de formation 2025-2026</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="save-indicator" class="save-indicator" title="Sauvegarde locale automatique">Sauvegarde auto ✓</span>
+        <button id="btn-export" class="btn btn-ghost" title="Exporter mes notes en JSON">Exporter</button>
+        <label class="btn btn-ghost file-label" title="Importer des notes JSON">
+          Importer
+          <input type="file" id="input-import" accept=".json" hidden />
+        </label>
+        <button id="btn-reset" class="btn btn-danger-ghost" title="Effacer toutes les notes">Réinitialiser</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Configuration du parcours -->
+    <section class="card config-card" aria-label="Configuration du parcours">
+      <div class="config-grid">
+        <div class="field">
+          <label for="select-domain">Domaine de professionnalisation</label>
+          <select id="select-domain"></select>
+        </div>
+
+        <div class="field" id="secondary-domain-group" hidden>
+          <label for="select-secondary-domain">Domaine technique secondaire</label>
+          <select id="select-secondary-domain"></select>
+        </div>
+
+        <div class="field" id="profile-group">
+          <label for="select-profile">Profil</label>
+          <select id="select-profile">
+            <option value="expert">Expert</option>
+            <option value="manager">Manager</option>
+          </select>
+        </div>
+
+        <div class="field field-fixed" id="profile-fixed-group" hidden>
+          <label>Profil</label>
+          <div class="fixed-pill">Profil unique</div>
+        </div>
+
+        <div class="field field-checkbox">
+          <label class="checkbox-label">
+            <input type="checkbox" id="check-option" />
+            <span>Module complémentaire (Option +0,15 dans UE 9 / UE 17)</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tableau de bord des résultats -->
+    <section class="summary-grid" aria-label="Synthèse des moyennes">
+      <div class="summary-card" id="card-s7">
+        <div class="summary-top">
+          <span class="summary-label">Semestre 7</span>
+          <span class="summary-ects" id="s7-ects">0 / 30 ECTS</span>
+        </div>
+        <div class="summary-value" id="s7-avg">— / 20</div>
+        <div class="summary-status" id="s7-status">Saisissez vos notes</div>
+      </div>
+
+      <div class="summary-card" id="card-s8">
+        <div class="summary-top">
+          <span class="summary-label">Semestre 8</span>
+          <span class="summary-ects" id="s8-ects">0 / 30 ECTS</span>
+        </div>
+        <div class="summary-value" id="s8-avg">— / 20</div>
+        <div class="summary-status" id="s8-status">Saisissez vos notes</div>
+      </div>
+
+      <div class="summary-card summary-card-main" id="card-year">
+        <div class="summary-top">
+          <span class="summary-label">Bilan Annuel M1</span>
+          <span class="summary-ects" id="year-ects">0 / 60 ECTS</span>
+        </div>
+        <div class="summary-value" id="year-avg">— / 20</div>
+        <div class="summary-status" id="year-status">En attente de notes</div>
+      </div>
+    </section>
+
+    <!-- Rappel des règles -->
+    <div class="info-banner">
+      <strong>Règle de validation :</strong> Chaque UE est validée si sa moyenne est <strong>&ge; 10/20</strong> (aucune compensation entre UE : toute UE &lt; 10/20 entraîne un rattrapage). Les notes sont sauvegardées automatiquement dans votre navigateur.
+    </div>
+
+    <!-- Onglets -->
+    <nav class="tabs" role="tablist" aria-label="Semestres">
+      <button class="tab active" data-tab="s7" role="tab" aria-selected="true">Semestre 7 (S7)</button>
+      <button class="tab" data-tab="s8" role="tab" aria-selected="false">Semestre 8 (S8)</button>
+      <button class="tab" data-tab="recap" role="tab" aria-selected="false">Récapitulatif &amp; Rattrapages</button>
+    </nav>
+
+    <!-- Contenu dynamique -->
+    <section id="tab-content" class="tab-content"></section>
+  </main>
+
+  <footer class="app-footer">
+    <div class="container">
+      <p>Basé sur le Guide de Formation Cycle Master JUNIA-ISEN 2025-2026. Outil officieux d'aide au calcul — seules les notes publiées par le jury font foi.</p>
+    </div>
+  </footer>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
